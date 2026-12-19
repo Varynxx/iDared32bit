@@ -25,14 +25,21 @@ jobs:
           cp Local.xcconfig.example Local.xcconfig
           sed -i '' 's/DEVELOPMENT_TEAM = .*/DEVELOPMENT_TEAM = /g' Local.xcconfig || true
 
-      - name: Detect Xcode project & scheme and build unsigned .app
+      - name: Inspect projects and build unsigned .app
         run: |
-          PROJ=$(find iphone -maxdepth 2 -name "*.xcodeproj" | head -n 1)
-          echo "Found project: $PROJ"
+          echo "=== Files in iphone/ ==="
+          ls -la iphone/
+          
+          PROJ="iphone/iDared32bit.xcodeproj"
+          if [ ! -d "$PROJ" ]; then
+            PROJ=$(find iphone -maxdepth 3 -name "*.xcodeproj" | head -n 1)
+          fi
+          echo "Using project: $PROJ"
           xcodebuild -list -project "$PROJ"
 
-          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1; next} flag && NF {print $1; exit}')
-          echo "Using scheme: $SCHEME"
+          # Capture the full scheme name (preserving spaces like "iDared 32bit")
+          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1; next} flag && NF {gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
+          echo "Using scheme: '$SCHEME'"
 
           xcodebuild \
             -project "$PROJ" \
