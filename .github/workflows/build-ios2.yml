@@ -1,52 +1,61 @@
-name: Build iDared32bit IPA
+name: Build Unsigned iOS IPA
 
 on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-ipa:
     runs-on: macos-15
-
     steps:
-      - name: Checkout repository with submodules
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Rust iOS target & CMake
-        run: |
-          rustup target add aarch64-apple-ios
-          brew install cmake
+      - name: Install Rust and iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
 
-      - name: Create dummy Local.xcconfig
-        run: |
-          cp Local.xcconfig.example Local.xcconfig || touch Local.xcconfig
+      - name: Install CMake and build tools
+        run: brew install cmake pkg-config
 
-      - name: Build unsigned iOS 16 app
+      - name: Configure Xcode build settings
         run: |
-          PROJECT=$(find . -maxdepth 2 -name "*.xcodeproj" | head -n 1)
-          SCHEME=$(xcodebuild -list -project "$PROJECT" | awk '/Schemes:/{flag=1;next} flag && NF{print $1; exit}')
-          xcodebuild build \
-            -project "$PROJECT" \
+          cp Local.xcconfig.example Local.xcconfig
+          sed -i '' 's/DEVELOPMENT_TEAM = .*/DEVELOPMENT_TEAM = /g' Local.xcconfig || true
+
+      - name: Detect Xcode project & scheme and build unsigned .app
+        run: |
+          PROJ=$(find iphone -maxdepth 2 -name "*.xcodeproj" | head -n 1)
+          echo "Found project: $PROJ"
+          xcodebuild -list -project "$PROJ"
+
+          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1; next} flag && NF {print $1; exit}')
+          echo "Using scheme: $SCHEME"
+
+          xcodebuild \
+            -project "$PROJ" \
             -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
+            -arch arm64 \
             IPHONEOS_DEPLOYMENT_TARGET=16.0 \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            SYMROOT="$PWD/build"
+            CONFIGURATION_BUILD_DIR="$PWD/build_out" \
+            build
 
-      - name: Package IPA
+      - name: Package into unsigned .ipa
         run: |
           mkdir -p Payload
-          APP_PATH=$(find build/Release-iphoneos -name "*.app" | head -n 1)
+          APP_PATH=$(find build_out -maxdepth 2 -name "*.app" | head -n 1)
           cp -r "$APP_PATH" Payload/
           zip -r iDared32bit-unsigned.ipa Payload
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iDared32bit-unsigned
+          name: iDared32bit-unsigned-ipa
           path: iDared32bit-unsigned.ipa
