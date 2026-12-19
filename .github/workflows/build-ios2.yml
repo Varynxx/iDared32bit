@@ -18,7 +18,9 @@ jobs:
           targets: aarch64-apple-ios
 
       - name: Install CMake and build tools
-        run: brew install cmake pkg-config
+        run: |
+          brew install cmake pkg-config
+          cmake --version
 
       - name: Select newest installed Xcode (prefer SDK 26+)
         shell: bash
@@ -79,15 +81,6 @@ jobs:
 
           path = Path("iphone/iDared32bit/AppPicker.swift")
           text = path.read_text(encoding="utf-8")
-          lines = text.splitlines()
-
-          print("=== AppPicker.swift around line 1113 ===")
-          for i in range(max(0, 1104), min(len(lines), 1122)):
-              print(f"{i+1}: {lines[i]}")
-
-          print("=== AppPicker.swift around line 1492 ===")
-          for i in range(max(0, 1483), min(len(lines), 1505)):
-              print(f"{i+1}: {lines[i]}")
 
           replacements = [
               (
@@ -144,6 +137,9 @@ jobs:
             exit 1
           fi
 
+          export RUST_BACKTRACE=1
+          export CMAKE_POLICY_VERSION_MINIMUM=3.5
+
           set +e
           xcodebuild \
             -project "$PROJ" \
@@ -161,8 +157,21 @@ jobs:
           set -e
 
           if [ "$BUILD_STATUS" -ne 0 ]; then
-            echo "=== KEY BUILD FAILURES (exit $BUILD_STATUS) ==="
-            grep -n -C 2 -i -E "fatal error:|error:|error\[E|only available in iOS|no such module|ld: |undefined symbol|command failed" build.log | tail -n 80 || true
+            echo "=== SDL2-SYS / BUILD FAILURE LOG (exit $BUILD_STATUS) ==="
+            START_LINE=$(grep -n "failed to run custom build command" build.log | head -n 1 | cut -d: -f1 || true)
+            END_LINE=$(grep -n -E "warning: build failed, waiting|cargo-xcode project build failed" build.log | tail -n 1 | cut -d: -f1 || true)
+            if [ -n "$START_LINE" ] && [ -n "$END_LINE" ] && [ "$END_LINE" -ge "$START_LINE" ]; then
+              echo "--- lines ${START_LINE}..${END_LINE} (first 120 lines) ---"
+              sed -n "${START_LINE},${END_LINE}p" build.log | head -n 120
+              STDERR_LINE=$(sed -n "${START_LINE},${END_LINE}p" build.log | grep -n -- "--- stderr" | head -n 1 | cut -d: -f1 || true)
+              if [ -n "$STDERR_LINE" ]; then
+                ABS_STDERR=$(( START_LINE + STDERR_LINE - 1 ))
+                echo "--- from --- stderr (line $ABS_STDERR) ---"
+                sed -n "${ABS_STDERR},$((ABS_STDERR + 100))p" build.log
+              fi
+            else
+              grep -n -C 3 -i -E "cmake error|panicked at|fatal error:|error:|error\[E|ld: |undefined symbol|command failed" build.log | tail -n 100 || true
+            fi
             exit "$BUILD_STATUS"
           fi
 
