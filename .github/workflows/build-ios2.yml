@@ -20,51 +20,164 @@ jobs:
       - name: Install CMake and build tools
         run: brew install cmake pkg-config
 
+      - name: Select newest installed Xcode (prefer SDK 26+)
+        shell: bash
+        run: |
+          python3 - <<'EOF'
+          import glob, os, plistlib, re
+
+          def parse_ver(v):
+              return tuple(int(x) for x in re.findall(r"\d+", str(v))) or (0,)
+
+          candidates = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              plist_path = os.path.join(app, "Contents", "Info.plist")
+              if not os.path.isfile(plist_path):
+                  continue
+              try:
+                  with open(plist_path, "rb") as f:
+                      info = plistlib.load(f)
+                  ver = str(info.get("CFBundleShortVersionString", "0"))
+                  print(f"Found Xcode {ver} -> {app}")
+                  candidates.append((parse_ver(ver), ver, app))
+              except Exception as exc:
+                  print(f"Skipped {app}: {exc}")
+
+          if candidates:
+              candidates.sort(key=lambda x: x[0])
+              best_ver, best_app = candidates[-1][1], candidates[-1][2]
+              print(f"Newest Xcode: {best_ver} -> {best_app}")
+              with open("/tmp/best_xcode.txt", "w") as out:
+                  out.write(best_app)
+          EOF
+
+          if [ -s /tmp/best_xcode.txt ]; then
+            BEST_APP=$(cat /tmp/best_xcode.txt)
+            echo "Switching active Xcode to: $BEST_APP"
+            sudo xcode-select -s "$BEST_APP/Contents/Developer"
+          fi
+
+          xcodebuild -version
+          IOS_SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo "0")
+          IOS_SDK_MAJOR=$(echo "$IOS_SDK_VER" | cut -d. -f1)
+          echo "Active iPhoneOS SDK: $IOS_SDK_VER (major: $IOS_SDK_MAJOR)"
+          echo "IOS_SDK_MAJOR=$IOS_SDK_MAJOR" >> "$GITHUB_ENV"
+
+      - name: Patch iOS 26-only APIs if SDK is older than 26
+        shell: bash
+        run: |
+          if [ "${IOS_SDK_MAJOR:-0}" -ge 26 ] 2>/dev/null; then
+            echo "SDK major is $IOS_SDK_MAJOR (26 or newer); skipping AppPicker.swift fallback patch."
+            exit 0
+          fi
+
+          echo "=== Other iOS 26 API references in iphone/ ==="
+          grep -rn -E "glassEffect|role:[[:space:]]*\.confirm\b" iphone/ || true
+
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          path = Path("iphone/iDared32bit/AppPicker.swift")
+          text = path.read_text(encoding="utf-8")
+          lines = text.splitlines()
+
+          print("=== AppPicker.swift around line 1113 ===")
+          for i in range(max(0, 1104), min(len(lines), 1122)):
+              print(f"{i+1}: {lines[i]}")
+
+          print("=== AppPicker.swift around line 1492 ===")
+          for i in range(max(0, 1483), min(len(lines), 1505)):
+              print(f"{i+1}: {lines[i]}")
+
+          replacements = [
+              (
+                  "content.glassEffect(.regular.interactive(), in: Capsule())",
+                  "content",
+              ),
+              (
+                  "Button(role: .confirm) {",
+                  'Button("Done") {',
+              ),
+          ]
+
+          changed = False
+          for old, new in replacements:
+              if old in text:
+                  count = text.count(old)
+                  text = text.replace(old, new)
+                  print(f"Replaced {count} occurrence(s) of: {old}")
+                  changed = True
+              else:
+                  print(f"Pattern not found (skipped): {old}")
+
+          if changed:
+              path.write_text(text, encoding="utf-8")
+          EOF
+
       - name: Configure Xcode build settings
         run: |
           cp Local.xcconfig.example Local.xcconfig
           sed -i '' 's/DEVELOPMENT_TEAM = .*/DEVELOPMENT_TEAM = /g' Local.xcconfig || true
 
       - name: Inspect projects and build unsigned .app
+        shell: bash
         run: |
-          echo "=== Files in iphone/ ==="
-          ls -la iphone/
-          
           PROJ="iphone/iDared32bit.xcodeproj"
           if [ ! -d "$PROJ" ]; then
             PROJ=$(find iphone -maxdepth 3 -name "*.xcodeproj" | head -n 1)
           fi
           echo "Using project: $PROJ"
-          xcodebuild -list -project "$PROJ"
 
-          # Explicitly pick the iDared scheme (never "Framework")
-          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1; next} flag && NF {gsub(/^[ \t]+|[ \t]+$/, ""); if (tolower($0) ~ /idared/) {print; exit}}')
+          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '
+            /^[[:space:]]*Schemes:[[:space:]]*$/ { flag=1; next }
+            flag && /^[[:space:]]*$/ { exit }
+            flag {
+              gsub(/^[ \t]+|[ \t]+$/, "")
+              if (tolower($0) ~ /idared/) { print; exit }
+            }
+          ')
           echo "Using scheme: '$SCHEME'"
 
           if [ -z "$SCHEME" ]; then
-            echo "ERROR: Could not find an iDared scheme!"
+            echo "Could not find an iDared scheme."
+            xcodebuild -list -project "$PROJ"
             exit 1
           fi
 
-          set -o pipefail
+          set +e
           xcodebuild \
             -project "$PROJ" \
             -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -arch arm64 \
             IPHONEOS_DEPLOYMENT_TARGET=16.0 \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             -derivedDataPath "$PWD/build_data" \
-            build | tee build.log
+            build 2>&1 | tee build.log
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            echo "=== KEY BUILD FAILURES (exit $BUILD_STATUS) ==="
+            grep -n -C 2 -i -E "fatal error:|error:|error\[E|only available in iOS|no such module|ld: |undefined symbol|command failed" build.log | tail -n 80 || true
+            exit "$BUILD_STATUS"
+          fi
 
       - name: Package into unsigned .ipa
+        shell: bash
         run: |
           mkdir -p Payload
-          APP_PATH=$(find build_data/Build/Products/Release-iphoneos -maxdepth 2 -name "*.app" | head -n 1)
-          echo "Found app: $APP_PATH"
+          APP_PATH=$(find build_data/Build/Products/Release-iphoneos -maxdepth 2 -type d -name "*.app" | head -n 1)
+          echo "Found app: '$APP_PATH'"
+          if [ -z "$APP_PATH" ]; then
+            echo "No .app bundle found under Release-iphoneos."
+            find build_data/Build/Products -maxdepth 3 || true
+            exit 1
+          fi
           cp -r "$APP_PATH" Payload/
           zip -r iDared32bit-unsigned.ipa Payload
 
