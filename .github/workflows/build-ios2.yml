@@ -25,22 +25,6 @@ jobs:
           cp Local.xcconfig.example Local.xcconfig
           sed -i '' 's/DEVELOPMENT_TEAM = .*/DEVELOPMENT_TEAM = /g' Local.xcconfig || true
 
-      - name: Patch SDL macOS-only Cocoa import for iOS
-        run: |
-          python3 -c '
-          path = "vendor/SDL/src/misc/macosx/SDL_sysurl.m"
-          with open(path, "r") as f:
-              content = f.read()
-          if "TARGET_OS_IPHONE" not in content:
-              new_content = """#include "SDL_internal.h"
-          #include <TargetConditionals.h>
-          #if !TARGET_OS_IPHONE
-          """ + content + "\n#endif\n"
-              with open(path, "w") as f:
-                  f.write(new_content)
-              print("Patched", path)
-          '
-
       - name: Inspect projects and build unsigned .app
         run: |
           echo "=== Files in iphone/ ==="
@@ -53,9 +37,14 @@ jobs:
           echo "Using project: $PROJ"
           xcodebuild -list -project "$PROJ"
 
-          # Capture the full scheme name (preserving spaces like "iDared 32bit")
-          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1; next} flag && NF {gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
+          # Explicitly pick the iDared scheme (never "Framework")
+          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1; next} flag && NF {gsub(/^[ \t]+|[ \t]+$/, ""); if (tolower($0) ~ /idared/) {print; exit}}')
           echo "Using scheme: '$SCHEME'"
+
+          if [ -z "$SCHEME" ]; then
+            echo "ERROR: Could not find an iDared scheme!"
+            exit 1
+          fi
 
           set -o pipefail
           xcodebuild \
