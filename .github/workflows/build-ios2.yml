@@ -25,6 +25,22 @@ jobs:
           cp Local.xcconfig.example Local.xcconfig
           sed -i '' 's/DEVELOPMENT_TEAM = .*/DEVELOPMENT_TEAM = /g' Local.xcconfig || true
 
+      - name: Patch SDL macOS-only Cocoa import for iOS
+        run: |
+          python3 -c '
+          path = "vendor/SDL/src/misc/macosx/SDL_sysurl.m"
+          with open(path, "r") as f:
+              content = f.read()
+          if "TARGET_OS_IPHONE" not in content:
+              new_content = """#include "SDL_internal.h"
+          #include <TargetConditionals.h>
+          #if !TARGET_OS_IPHONE
+          """ + content + "\n#endif\n"
+              with open(path, "w") as f:
+                  f.write(new_content)
+              print("Patched", path)
+          '
+
       - name: Inspect projects and build unsigned .app
         run: |
           echo "=== Files in iphone/ ==="
@@ -41,6 +57,7 @@ jobs:
           SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1; next} flag && NF {gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
           echo "Using scheme: '$SCHEME'"
 
+          set -o pipefail
           xcodebuild \
             -project "$PROJ" \
             -scheme "$SCHEME" \
@@ -51,13 +68,14 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            CONFIGURATION_BUILD_DIR="$PWD/build_out" \
-            build
+            -derivedDataPath "$PWD/build_data" \
+            build | tee build.log
 
       - name: Package into unsigned .ipa
         run: |
           mkdir -p Payload
-          APP_PATH=$(find build_out -maxdepth 2 -name "*.app" | head -n 1)
+          APP_PATH=$(find build_data/Build/Products/Release-iphoneos -maxdepth 2 -name "*.app" | head -n 1)
+          echo "Found app: $APP_PATH"
           cp -r "$APP_PATH" Payload/
           zip -r iDared32bit-unsigned.ipa Payload
 
